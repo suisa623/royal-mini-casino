@@ -1,27 +1,359 @@
 'use strict';
-const http=require('http'),fs=require('fs'),path=require('path'),crypto=require('crypto'),WebSocket=require('ws');
-const PORT=process.env.PORT||3000,rooms=new Map(),MAX_PLAYERS=20,root=path.join(__dirname,'public');
-const server=http.createServer((req,res)=>{let pathname;try{pathname=decodeURIComponent(new URL(req.url,'http://localhost').pathname)}catch{return res.writeHead(400).end('Bad request')}if(pathname==='/')pathname='/index.html';const file=path.resolve(root,'.'+pathname);if(!file.startsWith(root+path.sep))return res.writeHead(403).end('Forbidden');fs.readFile(file,(err,data)=>{if(err)return res.writeHead(404).end('Not found');res.setHeader('X-Content-Type-Options','nosniff');res.setHeader('Content-Type',file.endsWith('.html')?'text/html; charset=utf-8':file.endsWith('.js')?'text/javascript; charset=utf-8':'application/octet-stream');res.end(data)})});
-const wss=new WebSocket.Server({server});
-function send(ws,o){if(ws.readyState===WebSocket.OPEN)ws.send(JSON.stringify(o))}function broadcast(r,o){for(const p of r.players)send(p.ws,o)}function closeRoom(r,reason='プレイヤーが退出したため、部屋を解散しました。'){if(!r||rooms.get(r.code)!==r)return;rooms.delete(r.code);for(const p of r.players){p.ws.room=null;send(p.ws,{type:'roomClosed',message:reason});if(p.ws.readyState===WebSocket.OPEN)p.ws.close(1000,'room closed')}r.players=[];}function safeName(v){return String(v||'プレイヤー').replace(/[<>\u0000-\u001f]/g,'').trim().slice(0,16)||'プレイヤー'}function validChips(v){const n=Number(v);return Number.isSafeInteger(n)&&n>=1&&n<=1e9?n:1000}function roster(r){return r.players.map(p=>({id:p.id,name:p.name,chips:p.chips,host:p.id===r.hostId}))}function update(r){broadcast(r,{type:'players',players:roster(r)})}function error(ws,message){send(ws,{type:'error',message})}function die(){return 1+Math.floor(Math.random()*6)}function card(){return 1+Math.floor(Math.random()*13)}function cardName(n){return ({1:'A',11:'J',12:'Q',13:'K'})[n]||String(n)}function bjValue(a){let n=a.reduce((s,x)=>s+(x===1?11:Math.min(x,10)),0),aces=a.filter(x=>x===1).length;while(n>21&&aces-->0)n-=10;return n}
-function pokerHand(){const nums=Array.from({length:5},card),counts={};nums.forEach(n=>counts[n]=(counts[n]||0)+1);const vals=Object.values(counts).sort((a,b)=>b-a),sorted=[...new Set(nums)].sort((a,b)=>a-b),straight=sorted.length===5&&(sorted[4]-sorted[0]===4||(sorted.join(',')==='1,2,3,4,13')),suits=['♠','♥','♦','♣'],ss=nums.map(()=>suits[Math.random()*4|0]),flush=ss.every(s=>s===ss[0]);let rank=0,label='ハイカード',mult=0;if(straight&&flush){rank=8;label='ストレートフラッシュ';mult=10}else if(vals[0]===4){rank=7;label='フォーカード';mult=8}else if(vals[0]===3&&vals[1]===2){rank=6;label='フルハウス';mult=6}else if(flush){rank=5;label='フラッシュ';mult=5}else if(straight){rank=4;label='ストレート';mult=4}else if(vals[0]===3){rank=3;label='スリーカード';mult=3}else if(vals[0]===2&&vals[1]===2){rank=2;label='ツーペア';mult=2}else if(vals[0]===2){rank=1;label='ワンペア';mult=1}return {nums,ss,label,mult,rank}}
-function chinRole(d){const c={};d.forEach(x=>c[x]=(c[x]||0)+1);const v=Object.values(c);if(v.length===1)return {rank:6,label:d[0]===1?'ピンゾロ':'ゾロ目'};if([4,5,6].every(x=>d.includes(x)))return {rank:5,label:'四五六'};if([1,2,3].every(x=>d.includes(x)))return {rank:0,label:'一二三'};if(v.includes(2))return {rank:3,label:`${Object.keys(c).find(k=>c[k]===1)}の目`};return null}
-function publicState(r){const g=r.game,s=r.round;return {type:'gameState',game:g,round:s.number,players:roster(r),done:r.players.filter(p=>s.done[p.id]).map(p=>p.id),dealerId:s.dealerId||null,parentId:s.parentId||null,phase:s.phase}}function privateState(r,p){const s=r.round;const out=publicState(r);out.you=p.id;out.done=Object.keys(s.done).filter(id=>s.done[id]);if(r.game===3){out.hand=s.bj.hands[p.id];out.dealerHand=p.id===s.dealerId?s.bj.hands[p.id]:null;out.dealerName=r.players.find(x=>x.id===s.dealerId)?.name;out.stayed=!!s.bj.stayed[p.id];out.busted=!!s.bj.busted[p.id];out.myBet=s.bets[p.id]||0;}if(r.game===1){out.dice=s.ch.dice[p.id]||[];out.rolls=(s.ch.dice[p.id]||[]).length;out.role=s.ch.roles[p.id]||null;out.myBet=s.bets[p.id]||0;}if(r.game===0||r.game===2||r.game===4){out.myBet=s.bets[p.id]||0;out.currentCard=p.highCard||null;}return out}
-function pushStates(r){for(const p of r.players)send(p.ws,privateState(r,p))}
-function newRound(r){const n=(r.round?.number||0)+1,s={number:n,phase:'actions',bets:{},done:{},results:{},dealerId:null,parentId:null};r.round=s;if(r.game===3){s.dealerId=r.players[Math.floor(Math.random()*r.players.length)].id;s.bj={hands:{},stayed:{},busted:{}};for(const p of r.players){s.bj.hands[p.id]=p.id===s.dealerId?[card(),card()]:[card()];s.bj.stayed[p.id]=false;s.bj.busted[p.id]=false;} }if(r.game===1){s.parentId=r.players[Math.floor(Math.random()*r.players.length)].id;s.ch={dice:{},roles:{}};for(const p of r.players)s.ch.dice[p.id]=[]}if(r.game===4)for(const p of r.players)p.highCard=card();pushStates(r)}
-function finish(r){const s=r.round,g=r.game,summary=[];if(g===0){for(const p of r.players){const a=s.results[p.id],delta=a.win?a.bet:-a.bet;p.chips=Math.max(0,p.chips+delta);summary.push(`${p.name}: ${a.dice.map(n=>['','⚀','⚁','⚂','⚃','⚄','⚅'][n]).join(' ')}（${a.dice.reduce((x,y)=>x+y,0)}）${a.win?'的中 +':'はずれ '}${delta}枚`)}}
-if(g===1){const parent=r.players.find(p=>p.id===s.parentId),pr=s.ch.roles[parent.id];let parentDelta=0;for(const p of r.players){if(p.id===parent.id)continue;const role=s.ch.roles[p.id],bet=s.bets[p.id]||0;let d=0;if(role.label==='ピンゾロ'||role.label==='四五六')d=bet*3;else if(role.label==='一二三')d=-bet*2;else if(role.rank>pr.rank)d=bet;else if(role.rank<pr.rank)d=-bet;parentDelta-=d;p.chips=Math.max(0,p.chips+d);summary.push(`${p.name}: ${role.label} / ${d>=0?'+':''}${d}枚`)}parent.chips=Math.max(0,parent.chips+parentDelta);summary.unshift(`親 ${parent.name}: ${pr.label} / ${parentDelta>=0?'+':''}${parentDelta}枚`)}
-if(g===2){for(const p of r.players){const a=s.results[p.id],d=a.hand.mult?a.bet*a.hand.mult:-a.bet;p.chips=Math.max(0,p.chips+d);summary.push(`${p.name}: ${a.hand.label} ${d>=0?'+':''}${d}枚`)}}
-if(g===3){const dealer=r.players.find(p=>p.id===s.dealerId),dh=s.bj.hands[dealer.id],dv=bjValue(dh);let dealerDelta=0;for(const p of r.players){if(p.id===dealer.id)continue;const hand=s.bj.hands[p.id],v=bjValue(hand),bet=s.bets[p.id]||0;let d=0;if(v>21)d=-bet;else if(dv>21||v>dv)d=bet;else if(v<dv)d=-bet;dealerDelta-=d;p.chips=Math.max(0,p.chips+d);summary.push(`${p.name}: ${hand.map(cardName).join(' ')}（${v}）${d>0?'勝ち +'+d:d<0?'負け '+d:'引き分け'}`)}dealer.chips=Math.max(0,dealer.chips+dealerDelta);summary.unshift(`ディーラー ${dealer.name}: ${dh.map(cardName).join(' ')}（${dv}） ${dealerDelta>=0?'+':''}${dealerDelta}枚`)}
-if(g===4){for(const p of r.players){const a=s.results[p.id],d=a.delta;p.chips=Math.max(0,p.chips+d);summary.push(`${p.name}: ${cardName(a.old)} → ${cardName(a.next)} ${d>0?'+'+d:d}枚`)}}
-for(const p of r.players)send(p.ws,{type:'roundFinished',summary,balance:p.chips,players:roster(r),round:s.number});update(r);setTimeout(()=>{if(rooms.get(r.code)===r&&r.started)newRound(r)},5000)}
-function maybeFinish(r){if(r.players.every(p=>r.round.done[p.id]))finish(r);else pushStates(r)}
-function playAction(r,p,m){const s=r.round,g=r.game;if(!s||s.done[p.id])return error(p.ws,'このターンの操作は完了しています。');const bet=Number(m.bet);if(!Number.isSafeInteger(bet)||bet<1||bet>p.chips)return error(p.ws,'賭けチップは所持チップ以内の整数にしてください。');s.bets[p.id]=bet;
-if(g===0){if(![0,1].includes(Number(m.choice)))return error(p.ws,'丁か半を選んでください。');const d=[die(),die()],sum=d[0]+d[1];s.results[p.id]={bet,dice:d,win:sum%2===Number(m.choice)};s.done[p.id]=true}
-else if(g===1){const d=[die(),die(),die()],arr=s.ch.dice[p.id];arr.push(d);const role=chinRole(d);if(role)s.ch.roles[p.id]=role;const parent=p.id===s.parentId;if(role||(!parent&&arr.length>=3)){s.ch.roles[p.id]=role||{rank:0,label:'役なし'};s.done[p.id]=true}else{send(p.ws,{type:'rollAgain',dice:d,rolls:arr.length,parent});pushStates(r);return}}
-else if(g===2){const h=pokerHand();s.results[p.id]={bet,hand:h};s.done[p.id]=true}
-else if(g===3){const bj=s.bj,hand=bj.hands[p.id];if(m.action==='hit'){hand.push(card());if(bjValue(hand)>21){bj.busted[p.id]=true;bj.stayed[p.id]=true;s.done[p.id]=true}}else if(m.action==='stand'){bj.stayed[p.id]=true;s.done[p.id]=true}else return error(p.ws,'ヒットかセットを選んでください。');}
-else if(g===4){const old=p.highCard||card(),next=card(),dir=Number(m.choice);if(![1,-1].includes(dir))return error(p.ws,'ハイかローを選んでください。');const delta=old===next?0:(next-old)*dir>0?bet:-bet;s.results[p.id]={old,next,delta};p.highCard=next;s.done[p.id]=true}else return error(p.ws,'ゲーム操作が不正です。');
-maybeFinish(r)}
-wss.on('connection',ws=>{ws.pid=crypto.randomUUID();ws.room=null;ws.on('message',raw=>{let m;try{m=JSON.parse(raw)}catch{return error(ws,'送信データを読み取れません。')}if(!m||typeof m.type!=='string')return;if(m.type==='createRoom'){if(ws.room)return error(ws,'すでに部屋に参加しています。');let code;do{code=String(1000+Math.floor(Math.random()*9000))}while(rooms.has(code));const r={code,game:Number(m.game),hostId:ws.pid,players:[],started:false,round:null};if(!Number.isInteger(r.game)||r.game<0||r.game>4)return error(ws,'ゲームを選択してください。');rooms.set(code,r);const p={id:ws.pid,name:safeName(m.name),chips:validChips(m.chips),ws,highCard:card()};r.players.push(p);ws.room=code;send(ws,{type:'room',room:code,players:roster(r),host:true,playerId:p.id});return}if(m.type==='joinRoom'){if(ws.room)return error(ws,'すでに部屋に参加しています。');const r=rooms.get(String(m.code||''));if(!r)return error(ws,'部屋が見つかりません。番号を確認してください。');if(r.started)return error(ws,'この部屋はゲーム中です。');if(r.players.length>=MAX_PLAYERS)return error(ws,'部屋が満員です。');if(r.game!==Number(m.game))return error(ws,'この部屋は別のゲームです。');const p={id:ws.pid,name:safeName(m.name),chips:validChips(m.chips),ws,highCard:card()};r.players.push(p);ws.room=r.code;send(ws,{type:'room',room:r.code,players:roster(r),host:false,playerId:p.id});update(r);return}if(m.type==='startGame'){const r=rooms.get(ws.room);if(!r||r.hostId!==ws.pid)return error(ws,'オーナーだけが開始できます。');if(r.started)return error(ws,'ゲームはすでに始まっています。');const n=Number(m.count);if(!Number.isInteger(n)||n<1||n>MAX_PLAYERS||r.players.length!==n)return error(ws,`開始人数と参加人数が一致しません（現在${r.players.length}人）。`);r.started=true;for(const p of r.players)send(p.ws,{type:'started',game:r.game,players:roster(r),balance:p.chips});newRound(r);return}if(m.type==='action'){const r=rooms.get(ws.room);if(!r||!r.started)return error(ws,'ゲームが開始されていません。');const p=r.players.find(x=>x.id===ws.pid);if(!p)return;return playAction(r,p,m)}if(m.type==='leaveRoom'){const code=ws.room;if(!code)return;const r=rooms.get(code);if(r)closeRoom(r,'誰かが退出したため、全員の部屋を終了しました。');return}});ws.on('close',()=>{const code=ws.room;if(!code)return;const r=rooms.get(code);if(r)closeRoom(r,'誰かの通信が切れたため、全員の部屋を終了しました。')})});
-server.listen(PORT,'0.0.0.0',()=>console.log(`ROYAL MINI CASINO listening on ${PORT}`));
+const http = require('http');
+const fs = require('fs');
+const path = require('path');
+const crypto = require('crypto');
+const WebSocket = require('ws');
+
+const PORT = process.env.PORT || 3000;
+const rooms = new Map();
+const MAX_PLAYERS = 20;
+const ROOT = path.join(__dirname, 'public');
+
+const server = http.createServer((req, res) => {
+  let pathname;
+  try { pathname = decodeURIComponent(new URL(req.url, 'http://localhost').pathname); }
+  catch { return res.writeHead(400).end('Bad request'); }
+  if (pathname === '/') pathname = '/index.html';
+  const file = path.resolve(ROOT, '.' + pathname);
+  if (!file.startsWith(ROOT + path.sep)) return res.writeHead(403).end('Forbidden');
+  fs.readFile(file, (err, data) => {
+    if (err) return res.writeHead(404).end('Not found');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Content-Type', file.endsWith('.html') ? 'text/html; charset=utf-8' :
+      file.endsWith('.js') ? 'text/javascript; charset=utf-8' : 'application/octet-stream');
+    res.end(data);
+  });
+});
+
+const wss = new WebSocket.Server({ server });
+const send = (ws, data) => { if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(data)); };
+const broadcast = (room, data) => room.players.forEach(p => send(p.ws, data));
+const safeName = value => String(value || 'プレイヤー').replace(/[<>\u0000-\u001f]/g, '').trim().slice(0, 16) || 'プレイヤー';
+const validChips = value => {
+  const n = Number(value);
+  return Number.isSafeInteger(n) && n >= 1 && n <= 1e9 ? n : 1000;
+};
+const roster = room => room.players.map(p => ({
+  id: p.id, name: p.name, chips: p.chips, host: p.id === room.hostId
+}));
+const fail = (ws, message) => send(ws, { type: 'error', message });
+const die = () => 1 + Math.floor(Math.random() * 6);
+const card = () => 1 + Math.floor(Math.random() * 13);
+const cardName = n => ({ 1: 'A', 11: 'J', 12: 'Q', 13: 'K' }[n] || String(n));
+const bjValue = hand => {
+  let total = hand.reduce((sum, n) => sum + (n === 1 ? 11 : Math.min(n, 10)), 0);
+  let aces = hand.filter(n => n === 1).length;
+  while (total > 21 && aces-- > 0) total -= 10;
+  return total;
+};
+
+function closeRoom(room, message = '誰かが退出したため、全員の部屋を終了しました。') {
+  if (!room || rooms.get(room.code) !== room) return;
+  rooms.delete(room.code);
+  const members = [...room.players];
+  room.players = [];
+  members.forEach(p => {
+    p.ws.room = null;
+    send(p.ws, { type: 'roomClosed', message });
+    if (p.ws.readyState === WebSocket.OPEN) p.ws.close(1000, 'room closed');
+  });
+}
+function updatePlayers(room) {
+  broadcast(room, { type: 'players', players: roster(room) });
+}
+function publicState(room) {
+  const round = room.round;
+  return {
+    type: 'gameState', game: room.game, round: round.number,
+    players: roster(room),
+    done: Object.keys(round.done).filter(id => round.done[id]),
+    dealerId: round.dealerId || null,
+    parentId: round.parentId || null,
+    phase: round.phase
+  };
+}
+function privateState(room, player) {
+  const state = publicState(room);
+  const round = room.round;
+  state.you = player.id;
+  state.done = Object.keys(round.done).filter(id => round.done[id]);
+  state.myBet = round.bets[player.id] || 0;
+  if (room.game === 1) {
+    state.dice = round.chinchiro.dice[player.id] || [];
+    state.rolls = state.dice.length;
+    state.role = round.chinchiro.roles[player.id] || null;
+  }
+  if (room.game === 3) {
+    state.hand = round.blackjack.hands[player.id];
+    state.dealerHand = player.id === round.dealerId ? round.blackjack.hands[player.id] : null;
+    state.dealerName = room.players.find(p => p.id === round.dealerId)?.name || '';
+    state.stayed = !!round.blackjack.stayed[player.id];
+    state.busted = !!round.blackjack.busted[player.id];
+  }
+  if (room.game === 4) state.currentCard = player.highCard;
+  return state;
+}
+function pushStates(room) {
+  room.players.forEach(p => send(p.ws, privateState(room, p)));
+}
+function pokerHand() {
+  const nums = Array.from({ length: 5 }, card);
+  const counts = {};
+  nums.forEach(n => counts[n] = (counts[n] || 0) + 1);
+  const values = Object.values(counts).sort((a, b) => b - a);
+  const unique = [...new Set(nums)].sort((a, b) => a - b);
+  const straight = unique.length === 5 && (unique[4] - unique[0] === 4 || unique.join(',') === '1,2,3,4,13');
+  const suits = ['♠', '♥', '♦', '♣'];
+  const drawnSuits = nums.map(() => suits[Math.random() * 4 | 0]);
+  const flush = drawnSuits.every(s => s === drawnSuits[0]);
+  let rank = 0, label = 'ハイカード', multiplier = 0;
+  if (straight && flush) [rank, label, multiplier] = [8, 'ストレートフラッシュ', 10];
+  else if (values[0] === 4) [rank, label, multiplier] = [7, 'フォーカード', 8];
+  else if (values[0] === 3 && values[1] === 2) [rank, label, multiplier] = [6, 'フルハウス', 6];
+  else if (flush) [rank, label, multiplier] = [5, 'フラッシュ', 5];
+  else if (straight) [rank, label, multiplier] = [4, 'ストレート', 4];
+  else if (values[0] === 3) [rank, label, multiplier] = [3, 'スリーカード', 3];
+  else if (values[0] === 2 && values[1] === 2) [rank, label, multiplier] = [2, 'ツーペア', 2];
+  else if (values[0] === 2) [rank, label, multiplier] = [1, 'ワンペア', 1];
+  return { label, multiplier, rank };
+}
+function chinRole(dice) {
+  const counts = {};
+  dice.forEach(n => counts[n] = (counts[n] || 0) + 1);
+  const values = Object.values(counts);
+  if (values.length === 1) return { rank: 6, label: dice[0] === 1 ? 'ピンゾロ' : 'ゾロ目' };
+  if ([4, 5, 6].every(n => dice.includes(n))) return { rank: 5, label: '四五六' };
+  if ([1, 2, 3].every(n => dice.includes(n))) return { rank: 0, label: '一二三' };
+  if (values.includes(2)) return { rank: 3, label: `${Object.keys(counts).find(k => counts[k] === 1)}の目` };
+  return null;
+}
+function newRound(room) {
+  const number = (room.round?.number || 0) + 1;
+  const round = {
+    number, phase: 'actions', bets: {}, done: {}, results: {},
+    dealerId: null, parentId: null
+  };
+  room.round = round;
+  if (room.game === 3) {
+    round.dealerId = room.players[Math.floor(Math.random() * room.players.length)].id;
+    round.blackjack = { hands: {}, stayed: {}, busted: {} };
+    room.players.forEach(p => {
+      round.blackjack.hands[p.id] = p.id === round.dealerId ? [card(), card()] : [card()];
+      round.blackjack.stayed[p.id] = false;
+      round.blackjack.busted[p.id] = false;
+    });
+  }
+  if (room.game === 1) {
+    round.parentId = room.players[Math.floor(Math.random() * room.players.length)].id;
+    round.chinchiro = { dice: {}, roles: {} };
+    room.players.forEach(p => round.chinchiro.dice[p.id] = []);
+  }
+  if (room.game === 4) room.players.forEach(p => { if (!p.highCard) p.highCard = card(); });
+  pushStates(room);
+}
+function finishRound(room) {
+  const round = room.round, game = room.game, summary = [];
+  if (game === 0) {
+    room.players.forEach(p => {
+      const result = round.results[p.id], delta = result.win ? result.bet : -result.bet;
+      p.chips = Math.max(0, p.chips + delta);
+      summary.push(`${p.name}: ${result.dice.map(n => ['','⚀','⚁','⚂','⚃','⚄','⚅'][n]).join(' ')}（${result.dice.reduce((a,b)=>a+b,0)}） ${result.win ? '的中 +' : 'はずれ '}${delta}枚`);
+    });
+  } else if (game === 1) {
+    const parent = room.players.find(p => p.id === round.parentId);
+    const parentRole = round.chinchiro.roles[parent.id];
+    let parentDelta = 0;
+    room.players.filter(p => p.id !== parent.id).forEach(p => {
+      const role = round.chinchiro.roles[p.id], bet = round.bets[p.id] || 0;
+      let delta = 0;
+      if (role.label === 'ピンゾロ' || role.label === '四五六') delta = bet * 3;
+      else if (role.label === '一二三') delta = -bet * 2;
+      else if (role.rank > parentRole.rank) delta = bet;
+      else if (role.rank < parentRole.rank) delta = -bet;
+      parentDelta -= delta;
+      p.chips = Math.max(0, p.chips + delta);
+      summary.push(`${p.name}: ${role.label} / ${delta >= 0 ? '+' : ''}${delta}枚`);
+    });
+    parent.chips = Math.max(0, parent.chips + parentDelta);
+    summary.unshift(`親 ${parent.name}: ${parentRole.label} / ${parentDelta >= 0 ? '+' : ''}${parentDelta}枚`);
+  } else if (game === 2) {
+    room.players.forEach(p => {
+      const result = round.results[p.id], delta = result.hand.multiplier ? result.bet * result.hand.multiplier : -result.bet;
+      p.chips = Math.max(0, p.chips + delta);
+      summary.push(`${p.name}: ${result.hand.label} ${delta >= 0 ? '+' : ''}${delta}枚`);
+    });
+  } else if (game === 3) {
+    const dealer = room.players.find(p => p.id === round.dealerId);
+    const dealerHand = round.blackjack.hands[dealer.id], dealerValue = bjValue(dealerHand);
+    let dealerDelta = 0;
+    room.players.filter(p => p.id !== dealer.id).forEach(p => {
+      const hand = round.blackjack.hands[p.id], value = bjValue(hand), bet = round.bets[p.id] || 0;
+      let delta = 0;
+      if (value > 21) delta = -bet;
+      else if (dealerValue > 21 || value > dealerValue) delta = bet;
+      else if (value < dealerValue) delta = -bet;
+      dealerDelta -= delta;
+      p.chips = Math.max(0, p.chips + delta);
+      summary.push(`${p.name}: ${hand.map(cardName).join(' ')}（${value}） ${delta > 0 ? '勝ち +' + delta : delta < 0 ? '負け ' + delta : '引き分け'}`);
+    });
+    dealer.chips = Math.max(0, dealer.chips + dealerDelta);
+    summary.unshift(`ディーラー ${dealer.name}: ${dealerHand.map(cardName).join(' ')}（${dealerValue}） ${dealerDelta >= 0 ? '+' : ''}${dealerDelta}枚`);
+  } else if (game === 4) {
+    room.players.forEach(p => {
+      const result = round.results[p.id];
+      p.chips = Math.max(0, p.chips + result.delta);
+      summary.push(`${p.name}: ${cardName(result.old)} → ${cardName(result.next)} ${result.delta > 0 ? '+' + result.delta : result.delta}枚`);
+    });
+  }
+  round.phase = 'finished';
+  room.players.forEach(p => send(p.ws, {
+    type: 'roundFinished', summary, balance: p.chips,
+    currentCard: room.game === 4 ? p.highCard : null,
+    players: roster(room), round: round.number
+  }));
+  updatePlayers(room);
+  const code = room.code, finishedNumber = round.number;
+  setTimeout(() => {
+    if (rooms.get(code) === room && room.started && room.round?.number === finishedNumber) newRound(room);
+  }, 4500);
+}
+function maybeFinish(room) {
+  if (room.players.length && room.players.every(p => room.round.done[p.id])) finishRound(room);
+  else pushStates(room);
+}
+function action(room, player, message) {
+  const round = room.round, game = room.game;
+  if (!round || round.phase !== 'actions') return fail(player.ws, '次のラウンドを準備中です。');
+  if (round.done[player.id]) return fail(player.ws, 'このターンの操作は完了しています。');
+
+  if (game === 3) {
+    const hand = round.blackjack.hands[player.id];
+    if (player.id !== round.dealerId && !round.bets[player.id]) {
+      const bet = Number(message.bet);
+      if (!Number.isSafeInteger(bet) || bet < 1 || bet > player.chips) return fail(player.ws, '賭けチップを確認してください。');
+      round.bets[player.id] = bet;
+    }
+    if (message.action === 'hit') {
+      hand.push(card());
+      if (bjValue(hand) > 21) {
+        round.blackjack.busted[player.id] = true;
+        round.blackjack.stayed[player.id] = true;
+        round.done[player.id] = true;
+      }
+    } else if (message.action === 'stand') {
+      round.blackjack.stayed[player.id] = true;
+      round.done[player.id] = true;
+    } else return fail(player.ws, 'ヒットかスタンドを選んでください。');
+  } else {
+    if (!round.bets[player.id]) {
+      const bet = Number(message.bet);
+      if (!Number.isSafeInteger(bet) || bet < 1 || bet > player.chips) return fail(player.ws, '賭けチップは所持チップ以内の整数にしてください。');
+      round.bets[player.id] = bet;
+    }
+    const bet = round.bets[player.id];
+    if (game === 0) {
+      const choice = Number(message.choice);
+      if (![0, 1].includes(choice)) return fail(player.ws, '丁か半を選んでください。');
+      const dice = [die(), die()], sum = dice[0] + dice[1];
+      round.results[player.id] = { bet, dice, win: sum % 2 === choice };
+      round.done[player.id] = true;
+    } else if (game === 1) {
+      const dice = [die(), die(), die()];
+      const rolls = round.chinchiro.dice[player.id];
+      rolls.push(dice);
+      const role = chinRole(dice);
+      const isParent = player.id === round.parentId;
+      if (role || (!isParent && rolls.length >= 3)) {
+        round.chinchiro.roles[player.id] = role || { rank: 1, label: '役なし' };
+        round.done[player.id] = true;
+      } else {
+        send(player.ws, { type: 'rollAgain', dice, rolls: rolls.length, parent: isParent });
+      }
+    } else if (game === 2) {
+      round.results[player.id] = { bet, hand: pokerHand() };
+      round.done[player.id] = true;
+    } else if (game === 4) {
+      const choice = Number(message.choice);
+      if (![1, -1].includes(choice)) return fail(player.ws, 'ハイかローを選んでください。');
+      const old = player.highCard || card(), next = card();
+      const delta = old === next ? 0 : ((next - old) * choice > 0 ? bet : -bet);
+      round.results[player.id] = { old, next, delta };
+      player.highCard = next;
+      round.done[player.id] = true;
+    } else return fail(player.ws, 'ゲーム操作が不正です。');
+  }
+  maybeFinish(room);
+}
+wss.on('connection', ws => {
+  ws.pid = crypto.randomUUID();
+  ws.room = null;
+  ws.on('message', raw => {
+    let message;
+    try { message = JSON.parse(raw); } catch { return fail(ws, '送信データを読み取れません。'); }
+    if (!message || typeof message.type !== 'string') return;
+    if (message.type === 'createRoom') {
+      if (ws.room) return fail(ws, 'すでに部屋に参加しています。');
+      const game = Number(message.game);
+      if (!Number.isInteger(game) || game < 0 || game > 4) return fail(ws, 'ゲームを選択してください。');
+      let code;
+      do { code = String(1000 + Math.floor(Math.random() * 9000)); } while (rooms.has(code));
+      const room = { code, game, hostId: ws.pid, players: [], started: false, round: null };
+      const player = { id: ws.pid, name: safeName(message.name), chips: validChips(message.chips), ws, highCard: card() };
+      room.players.push(player);
+      rooms.set(code, room);
+      ws.room = code;
+      return send(ws, { type: 'room', room: code, players: roster(room), host: true, playerId: player.id });
+    }
+    if (message.type === 'joinRoom') {
+      if (ws.room) return fail(ws, 'すでに部屋に参加しています。');
+      const room = rooms.get(String(message.code || ''));
+      if (!room) return fail(ws, '部屋が見つかりません。番号を確認してください。');
+      if (room.started) return fail(ws, 'この部屋はゲーム中です。');
+      if (room.players.length >= MAX_PLAYERS) return fail(ws, '部屋が満員です。');
+      if (room.game !== Number(message.game)) return fail(ws, 'この部屋は別のゲームです。');
+      const player = { id: ws.pid, name: safeName(message.name), chips: validChips(message.chips), ws, highCard: card() };
+      room.players.push(player);
+      ws.room = room.code;
+      send(ws, { type: 'room', room: room.code, players: roster(room), host: false, playerId: player.id });
+      updatePlayers(room);
+      return;
+    }
+    if (message.type === 'startGame') {
+      const room = rooms.get(ws.room);
+      if (!room || room.hostId !== ws.pid) return fail(ws, 'オーナーだけが開始できます。');
+      if (room.started) return fail(ws, 'ゲームはすでに始まっています。');
+      const count = Number(message.count);
+      if (!Number.isInteger(count) || count < 1 || count > MAX_PLAYERS || room.players.length !== count)
+        return fail(ws, `開始人数と参加人数が一致しません（現在${room.players.length}人）。`);
+      room.started = true;
+      room.players.forEach(p => send(p.ws, { type: 'started', game: room.game, players: roster(room), balance: p.chips }));
+      newRound(room);
+      return;
+    }
+    if (message.type === 'action' || message.type === 'play') {
+      const room = rooms.get(ws.room);
+      if (!room || !room.started) return fail(ws, 'ゲームが開始されていません。');
+      const player = room.players.find(p => p.id === ws.pid);
+      if (!player) return;
+      // Older client compatibility: translate its "play" packet into the current action format.
+      if (message.type === 'play') {
+        if (room.game === 0 && message.kind === 'cho') message.choice = Number(message.choice);
+        if (room.game === 1) message.action = 'roll';
+        if (room.game === 2) message.action = 'deal';
+        if (room.game === 3) message.action = 'stand';
+        if (room.game === 4 && message.kind === 'highlow') message.choice = Number(message.choice);
+      }
+      return action(room, player, message);
+    }
+    if (message.type === 'leaveRoom') {
+      const room = rooms.get(ws.room);
+      if (room) closeRoom(room);
+    }
+  });
+  ws.on('close', () => {
+    const room = rooms.get(ws.room);
+    if (room) closeRoom(room, '誰かの通信が切れたため、全員の部屋を終了しました。');
+  });
+});
+server.listen(PORT, '0.0.0.0', () => console.log(`ROYAL MINI CASINO listening on ${PORT}`));
