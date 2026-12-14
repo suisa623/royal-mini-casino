@@ -1,0 +1,35 @@
+'use strict';
+const http=require('http'),fs=require('fs'),path=require('path'),crypto=require('crypto'),WebSocket=require('ws');
+const PORT=process.env.PORT||3000,rooms=new Map(),MAX_PLAYERS=20;
+const root=path.join(__dirname,'public');
+const server=http.createServer((req,res)=>{let pathname;try{pathname=decodeURIComponent(new URL(req.url,'http://localhost').pathname)}catch{return res.writeHead(400).end('Bad request')}if(pathname==='/')pathname='/index.html';const file=path.resolve(root,'.'+pathname);if(!file.startsWith(root+path.sep))return res.writeHead(403).end('Forbidden');fs.readFile(file,(err,data)=>{if(err)return res.writeHead(404).end('Not found');res.setHeader('X-Content-Type-Options','nosniff');res.setHeader('Content-Type',file.endsWith('.html')?'text/html; charset=utf-8':file.endsWith('.js')?'text/javascript; charset=utf-8':'application/octet-stream');res.end(data)})});
+const wss=new WebSocket.Server({server});
+function send(ws,o){if(ws.readyState===WebSocket.OPEN)ws.send(JSON.stringify(o))}
+function broadcast(r,o){for(const p of r.players)send(p.ws,o)}
+function safeName(v){return String(v||'プレイヤー').replace(/[<>\u0000-\u001f]/g,'').trim().slice(0,16)||'プレイヤー'}
+function validChips(v){const n=Number(v);return Number.isSafeInteger(n)&&n>=1&&n<=1e9?n:1000}
+function roster(r){return r.players.map(p=>({id:p.id,name:p.name,chips:p.chips,host:p.id===r.hostId}))}
+function update(r){broadcast(r,{type:'players',players:roster(r)})}
+function error(ws,message){send(ws,{type:'error',message})}
+function leave(ws){const code=ws.room;if(!code)return;ws.room=null;const r=rooms.get(code);if(!r)return;r.players=r.players.filter(p=>p.ws!==ws);if(!r.players.length){rooms.delete(code);return}if(r.hostId===ws.pid)r.hostId=r.players[0].id;update(r)}
+function die(){return 1+Math.floor(Math.random()*6)}
+function card(){return 1+Math.floor(Math.random()*13)}
+function cardName(n){return ({1:'A',11:'J',12:'Q',13:'K'})[n]||String(n)}
+function pokerHand(){const nums=Array.from({length:5},card),counts={};nums.forEach(n=>counts[n]=(counts[n]||0)+1);const vals=Object.values(counts).sort((a,b)=>b-a),sorted=[...new Set(nums)].sort((a,b)=>a-b);const straight=sorted.length===5&&(sorted[4]-sorted[0]===4||(sorted.join(',')==='1,2,3,4,13'));const suits=['♠','♥','♦','♣'];const ss=nums.map(()=>suits[Math.random()*4|0]);const flush=ss.every(s=>s===ss[0]);let rank=0,label='ハイカード',mult=0;if(straight&&flush){rank=8;label='ストレートフラッシュ';mult=10}else if(vals[0]===4){rank=7;label='フォーカード';mult=8}else if(vals[0]===3&&vals[1]===2){rank=6;label='フルハウス';mult=6}else if(flush){rank=5;label='フラッシュ';mult=5}else if(straight){rank=4;label='ストレート';mult=4}else if(vals[0]===3){rank=3;label='スリーカード';mult=3}else if(vals[0]===2&&vals[1]===2){rank=2;label='ツーペア';mult=2}else if(vals[0]===2){rank=1;label='ワンペア';mult=1}return {nums,ss,label,mult}}
+function bjValue(a){let n=a.reduce((s,x)=>s+(x===1?11:Math.min(x,10)),0),aces=a.filter(x=>x===1).length;while(n>21&&aces-- >0)n-=10;return n}
+function resolve(g,k,c,b,p){
+ if(g===0&&k==='cho'){const d=[die(),die()],sum=d[0]+d[1],win=(sum%2)===Number(c);return {delta:win?b:-b,message:`出目 ${d.join('・')}（合計${sum}）は${sum%2?'半':'丁'}！ ${win?`的中 +${b}`:`はずれ -${b}`}チップ`}}
+ if(g===1&&k==='chinchiro'){const d=[die(),die(),die()],cnt={};d.forEach(x=>cnt[x]=(cnt[x]||0)+1);const v=Object.values(cnt),triple=v.length===1,shigoro=[4,5,6].every(x=>d.includes(x)),hifumi=[1,2,3].every(x=>d.includes(x)),pair=v.includes(2);let delta,label;if(triple){delta=b*3;label='ゾロ目'}else if(shigoro){delta=b*2;label='シゴロ'}else if(hifumi){delta=-b*3;label='ヒフミ'}else if(pair){delta=b;label='通常の目（ペア）'}else{delta=-b;label='役なし'}return {delta,message:`出目 ${d.join('-')}：${label} / ${delta>=0?'+':''}${delta}チップ`}}
+ if(g===2&&k==='poker'){const h=pokerHand(),delta=h.mult?b*h.mult:-b;return {delta,message:`手札 ${h.nums.map((n,i)=>cardName(n)+h.ss[i]).join(' ')} / ${h.label}：${delta>0?`+${delta}`:`${delta}`}チップ`}}
+ if(g===3&&k==='blackjack'){const a=[card(),card()],d=[card(),card()];while(bjValue(d)<17&&d.length<8)d.push(card());const x=bjValue(a),y=bjValue(d);let delta=x>21?-b:y>21?b:x>y?b:x<y?-b:0;return {delta,message:`あなた ${a.map(cardName).join('・')}（${x}） / ディーラー ${d.map(cardName).join('・')}（${y}）：${delta>0?`勝ち +${delta}`:delta<0?`負け ${delta}`:'引き分け'}チップ`}}
+ if(g===4&&k==='highlow'){const old=p.highCard||card(),next=card(),dir=Number(c);if(![1,-1].includes(dir))return null;const delta=old===next?0:(next-old)*dir>0?b:-b;p.highCard=next;return {delta,message:`${cardName(old)} → ${cardName(next)}：${delta>0?`正解 +${b}`:delta<0?`はずれ ${delta}`:'同じ数字・引き分け' }チップ`,currentCard:next}}
+ return null;
+}
+wss.on('connection',ws=>{ws.pid=crypto.randomUUID();ws.room=null;ws.on('message',raw=>{let m;try{m=JSON.parse(raw)}catch{return error(ws,'送信データを読み取れません。')}if(!m||typeof m.type!=='string')return;
+ if(m.type==='createRoom'){if(ws.room)return error(ws,'すでに部屋に参加しています。');let code;do{code=String(1000+Math.floor(Math.random()*9000))}while(rooms.has(code));const r={code,game:Number(m.game),hostId:ws.pid,players:[],started:false};if(!Number.isInteger(r.game)||r.game<0||r.game>4)return error(ws,'ゲームを選択してください。');rooms.set(code,r);const p={id:ws.pid,name:safeName(m.name),chips:validChips(m.chips),ws,highCard:card()};r.players.push(p);ws.room=code;send(ws,{type:'room',room:code,players:roster(r),host:true,playerId:p.id});return}
+ if(m.type==='joinRoom'){if(ws.room)return error(ws,'すでに部屋に参加しています。');const code=String(m.code||'');const r=rooms.get(code);if(!r)return error(ws,'部屋が見つかりません。番号を確認してください。');if(r.started)return error(ws,'この部屋はゲーム中です。');if(r.players.length>=MAX_PLAYERS)return error(ws,'部屋が満員です。');if(r.game!==Number(m.game))return error(ws,'この部屋は別のゲームです。');const p={id:ws.pid,name:safeName(m.name),chips:validChips(m.chips),ws,highCard:card()};r.players.push(p);ws.room=code;send(ws,{type:'room',room:code,players:roster(r),host:false,playerId:p.id});update(r);return}
+ if(m.type==='startGame'){const r=rooms.get(ws.room);if(!r||r.hostId!==ws.pid)return error(ws,'オーナーだけが開始できます。');if(r.started)return error(ws,'ゲームはすでに始まっています。');const n=Number(m.count);if(!Number.isInteger(n)||n<1||n>MAX_PLAYERS||r.players.length!==n)return error(ws,`開始人数と参加人数が一致しません（現在${r.players.length}人）。`);r.started=true;for(const p of r.players){p.highCard=card();send(p.ws,{type:'started',game:r.game,players:roster(r),balance:p.chips,currentCard:p.highCard})}return}
+ if(m.type==='play'){const r=rooms.get(ws.room);if(!r||!r.started)return error(ws,'ゲームが開始されていません。');const p=r.players.find(x=>x.id===ws.pid);if(!p)return;const b=Number(m.bet);if(!Number.isSafeInteger(b)||b<1||b>p.chips)return error(ws,'賭けチップは所持チップ以内の整数にしてください。');const result=resolve(r.game,m.kind,m.choice,b,p);if(!result)return error(ws,'ゲーム操作が不正です。');p.chips=Math.max(0,p.chips+result.delta);send(ws,{type:'gameResult',balance:p.chips,message:result.message,currentCard:result.currentCard});update(r);return}
+ if(m.type==='leaveRoom'){leave(ws);return}
+ });ws.on('close',()=>leave(ws))});
+server.listen(PORT,'0.0.0.0',()=>console.log(`ROYAL MINI CASINO listening on ${PORT}`));

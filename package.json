@@ -1,0 +1,1 @@
+{"name":"royal-mini-casino","version":"1.0.0","private":true,"description":"Friends-only mini casino party game","main":"server.js","scripts":{"start":"node server.js"},"dependencies":{"ws":"^8.18.0"}}

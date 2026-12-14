@@ -1,0 +1,7 @@
+services:
+  - type: web
+    name: royal-mini-casino
+    runtime: node
+    plan: free
+    buildCommand: npm install
+    startCommand: npm start
