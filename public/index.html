@@ -56,8 +56,9 @@ function startGame(g,ps){selected=g;players=ps;started=true;roundLock=false;wait
 function setArea(html){$('gamearea').innerHTML=html}
 function addButtons(items){$('actions').innerHTML='';items.forEach(([label,fn])=>{const b=document.createElement('button');b.textContent=label;b.onclick=fn;$('actions').append(b)})}
 function getBet(){const n=Number($('bet').value);if(!Number.isSafeInteger(n)||n<1||n>balance){$('status').textContent='賭けチップは1〜所持チップ以内で入力してね。';return null}return n}
-function submitAction(data,needsBet=true){if(roundLock)return;const bet=needsBet?getBet():0;if(needsBet&&!bet)return;roundLock=true;$('actions').querySelectorAll('button').forEach(b=>b.disabled=true);$('status').textContent='操作を送信しました。他のプレイヤーの操作を待っています…';send('action',{...data,...(needsBet?{bet}:{})});}
+function submitAction(data,needsBet=true){if(roundLock)return;const bet=needsBet?getBet():0;if(needsBet&&!bet)return;roundLock=true;$('actions').querySelectorAll('button').forEach(b=>b.disabled=true);$('status').textContent='操作を送信しました。他のプレイヤーの操作を待っています…';if(!send('action',{...data,...(needsBet?{bet}:{})})){roundLock=false;$('status').textContent='サーバーに接続できません。接続を確認してね。';$('actions').querySelectorAll('button').forEach(b=>b.disabled=false);}}
 function cardLabel(n){return ({1:'A',11:'J',12:'Q',13:'K'})[n]||String(n)}
+function blackjackValue(hand){let total=hand.reduce((a,n)=>a+(n===1?11:Math.min(n,10)),0);let aces=hand.filter(n=>n===1).length;while(total>21&&aces-->0)total-=10;return total;}
 function playingCard(n){const red=(n%2===0);return `<span class="playing-card ${red?'red':''}">${cardLabel(n)}</span>`}
 function renderGameState(s){
   if(!started)return;
@@ -80,7 +81,7 @@ function renderGameState(s){
     setArea('<div class="big">🂠 🂠 🂠 🂠 🂠</div><b>ポーカー：5枚のカード</b>');
     if(!roundLock)addButtons([['カードを配る',()=>submitAction({action:'deal'})]]);
   }else if(s.game===3){
-    const hand=s.hand||[],value=hand.reduce((a,n)=>a+(n===1?11:Math.min(n,10)),0);
+    const hand=s.hand||[],value=blackjackValue(hand);
     const isDealer=s.you===s.dealerId;
     setArea(`<b>${isDealer?'あなたがディーラーです':'ディーラー：'+esc(s.dealerName||'プレイヤー')}</b><div>${hand.map(playingCard).join('')}</div><p>あなたの合計：${value>21?'21超え':value}</p><p>${s.busted?'バースト！':s.stayed?'スタンド済み':''}</p>`);
     if(!roundLock&&!s.stayed&&!s.busted)addButtons([['ヒット（もう1枚）',()=>submitAction({action:'hit'},!isDealer)],['スタンド',()=>submitAction({action:'stand'},!isDealer)]]);
