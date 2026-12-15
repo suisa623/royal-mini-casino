@@ -70,7 +70,8 @@ function publicState(room) {
     done: Object.keys(round.done).filter(id => round.done[id]),
     dealerId: round.dealerId || null,
     parentId: round.parentId || null,
-    phase: round.phase
+    phase: round.phase,
+    poker: room.game === 2 ? { stage: round.poker.stage, currentBet: round.poker.currentBet, pot: round.poker.pot, bets: round.poker.bets, folded: round.poker.folded, acted: round.poker.acted } : null
   };
 }
 function privateState(room, player) {
@@ -79,6 +80,12 @@ function privateState(room, player) {
   state.you = player.id;
   state.done = Object.keys(round.done).filter(id => round.done[id]);
   state.myBet = round.bets[player.id] || 0;
+  if (room.game === 2) {
+    state.pokerHand = round.poker.hands[player.id];
+    state.pokerBet = round.poker.bets[player.id] || 0;
+    state.pokerFolded = !!round.poker.folded[player.id];
+    state.pokerStage = round.poker.stage;
+  }
   if (room.game === 1) {
     state.dice = round.chinchiro.dice[player.id] || [];
     state.rolls = state.dice.length;
@@ -116,7 +123,7 @@ function pokerHand() {
   else if (values[0] === 3) [rank, label, multiplier] = [3, 'スリーカード', 3];
   else if (values[0] === 2 && values[1] === 2) [rank, label, multiplier] = [2, 'ツーペア', 2];
   else if (values[0] === 2) [rank, label, multiplier] = [1, 'ワンペア', 1];
-  return { label, multiplier, rank };
+  return { label, multiplier, rank, nums };
 }
 function chinRole(dice) {
   const counts = {};
@@ -135,6 +142,10 @@ function newRound(room) {
     dealerId: null, parentId: null
   };
   room.round = round;
+  if (room.game === 2) {
+    round.poker = { stage: 'opening', hands: {}, bets: {}, folded: {}, acted: {}, currentBet: 0, pot: 0 };
+    room.players.forEach(p => { p.chips -= 50; round.poker.pot += 50; round.poker.hands[p.id] = pokerHand(); round.poker.bets[p.id] = 0; round.poker.folded[p.id] = false; round.poker.acted[p.id] = false; });
+  }
   if (room.game === 3) {
     round.dealerId = room.players[Math.floor(Math.random() * room.players.length)].id;
     round.blackjack = { hands: {}, stayed: {}, busted: {} };
@@ -178,11 +189,17 @@ function finishRound(room) {
     parent.chips = Math.max(0, parent.chips + parentDelta);
     summary.unshift(`親 ${parent.name}: ${parentRole.label} / ${parentDelta >= 0 ? '+' : ''}${parentDelta}枚`);
   } else if (game === 2) {
+    const active = room.players.filter(p => !round.poker.folded[p.id]);
+    const best = Math.max(...active.map(p => round.poker.hands[p.id].rank));
+    const winners = active.filter(p => round.poker.hands[p.id].rank === best);
+    const share = Math.floor(round.poker.pot / winners.length);
+    let remainder = round.poker.pot - share * winners.length;
+    winners.forEach(p => { const prize = share + (remainder-- > 0 ? 1 : 0); p.chips += prize; });
     room.players.forEach(p => {
-      const result = round.results[p.id], delta = result.hand.multiplier ? result.bet * result.hand.multiplier : -result.bet;
-      p.chips = Math.max(0, p.chips + delta);
-      summary.push(`${p.name}: ${result.hand.label} ${delta >= 0 ? '+' : ''}${delta}枚`);
+      const hand = round.poker.hands[p.id];
+      summary.push(`${p.name}: ${hand.label}${round.poker.folded[p.id] ? '（フォールド）' : winners.includes(p) ? `（勝ち +${share}枚）` : '（負け）'}`);
     });
+    summary.unshift(`ポット ${round.poker.pot}枚`);
   } else if (game === 3) {
     const dealer = room.players.find(p => p.id === round.dealerId);
     const dealerHand = round.blackjack.hands[dealer.id], dealerValue = bjValue(dealerHand);
@@ -218,6 +235,44 @@ function finishRound(room) {
     if (rooms.get(code) === room && room.started && room.round?.number === finishedNumber) newRound(room);
   }, 4500);
 }
+function finishPokerIfReady(room) {
+  const poker = room.round.poker;
+  const active = room.players.filter(p => !poker.folded[p.id]);
+  if (active.length <= 1) return finishRound(room);
+  if (active.every(p => poker.acted[p.id] && poker.bets[p.id] === poker.currentBet)) return finishRound(room);
+  pushStates(room);
+}
+function pokerAction(room, player, message) {
+  const poker = room.round.poker, id = player.id;
+  if (poker.folded[id] || poker.acted[id]) return fail(player.ws, 'このターンの操作は完了しています。');
+  if (message.action === 'fold') {
+    if (room.players.filter(p => !poker.folded[p.id]).length <= 1) return fail(player.ws, '最後の1人はフォールドできません。');
+    poker.folded[id] = true; poker.acted[id] = true;
+  } else if (poker.stage === 'opening') {
+    const bet = Number(message.bet);
+    if (!Number.isSafeInteger(bet) || bet < 51 || bet > player.chips) return fail(player.ws, '最初のベットは51チップ以上、所持チップ以内にしてください。');
+    player.chips -= bet; poker.bets[id] = bet; poker.pot += bet; poker.acted[id] = true;
+    if (room.players.every(p => poker.bets[p.id] > 0 || poker.folded[p.id])) {
+      poker.currentBet = Math.max(0, ...room.players.map(p => poker.bets[p.id] || 0));
+      poker.stage = 'response';
+      room.players.forEach(p => { poker.acted[p.id] = poker.folded[p.id] || poker.bets[p.id] === poker.currentBet; });
+    }
+  } else if (message.action === 'call') {
+    const diff = poker.currentBet - poker.bets[id];
+    if (diff < 0 || diff > player.chips) return fail(player.ws, 'コールに必要なチップが足りません。');
+    player.chips -= diff; poker.bets[id] += diff; poker.pot += diff; poker.acted[id] = true;
+  } else if (message.action === 'raise') {
+    const amount = Number(message.amount);
+    if (!Number.isSafeInteger(amount) || amount < 51 || amount > player.chips) return fail(player.ws, 'レイズ額は51チップ以上、所持チップ以内にしてください。');
+    const total = poker.currentBet + amount;
+    const diff = total - poker.bets[id];
+    if (diff > player.chips) return fail(player.ws, 'レイズに必要なチップが足りません。');
+    player.chips -= diff; poker.pot += diff; poker.bets[id] = total; poker.currentBet = total;
+    room.players.forEach(p => { if (p.id !== id && !poker.folded[p.id]) poker.acted[p.id] = false; });
+    poker.acted[id] = true;
+  } else return fail(player.ws, 'ベット・コール・レイズ・フォールドから選んでください。');
+  finishPokerIfReady(room);
+}
 function maybeFinish(room) {
   if (room.players.length && room.players.every(p => room.round.done[p.id])) finishRound(room);
   else pushStates(room);
@@ -226,6 +281,8 @@ function action(room, player, message) {
   const round = room.round, game = room.game;
   if (!round || round.phase !== 'actions') return fail(player.ws, '次のラウンドを準備中です。');
   if (round.done[player.id]) return fail(player.ws, 'このターンの操作は完了しています。');
+
+  if (game === 2) return pokerAction(room, player, message);
 
   if (game === 3) {
     const hand = round.blackjack.hands[player.id];
@@ -326,6 +383,7 @@ wss.on('connection', ws => {
       const count = Number(message.count);
       if (!Number.isInteger(count) || count < 1 || count > MAX_PLAYERS || room.players.length !== count)
         return fail(ws, `開始人数と参加人数が一致しません（現在${room.players.length}人）。`);
+      if (room.game === 2 && room.players.some(p => p.chips < 101)) return fail(ws, 'ポーカーは参加費50チップと最初のベット51チップが必要です。全員が101チップ以上持っているか確認してください。');
       room.started = true;
       room.players.forEach(p => send(p.ws, { type: 'started', game: room.game, players: roster(room), balance: p.chips }));
       newRound(room);
