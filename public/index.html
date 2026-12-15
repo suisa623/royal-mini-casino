@@ -10,13 +10,13 @@ button,input{font:inherit}button{cursor:pointer;border:0;color:white;font-weight
 <section id="setup" class="card section"><h2>① プレイヤー設定</h2><div class="grid"><div class="field"><label>プレイヤー名</label><input id="name" maxlength="16" placeholder="名前を入力"></div><div class="field"><label>初期持ちチップ（自由入力）</label><input id="chips" type="number" min="1" max="1000000000" value="1000"></div></div><h2 class="section">② ゲームを選ぼう</h2><div class="grid" id="games"></div><div class="row section"><button id="next" disabled>部屋を選ぶ →</button></div></section>
 <section id="rooms" class="card section hidden"><h2>③ 部屋を作る・入る</h2><p class="muted" id="chosen"></p><div class="grid"><button id="create">＋ 新しい部屋を作る</button><div><div class="field"><label>4桁の部屋番号</label><input id="code" maxlength="4" inputmode="numeric" placeholder="例：1234"></div><button id="join" class="secondary" style="width:100%">部屋に入る</button></div></div><p id="roomerror" class="muted"></p><button id="back" class="ghost">← 戻る</button></section>
 <section id="waiting" class="card section hidden"><h2>④ 待機ルーム</h2><div class="tag" style="text-align:center">ROOM CODE</div><div class="roomcode" id="roomcode">----</div><p class="muted" style="text-align:center">この4桁を友達に教えてね！</p><h2>参加プレイヤー</h2><div id="players" class="players"></div><div id="hostcontrols"><div class="field"><label>開始する人数（自分を含む）</label><input id="count" type="number" min="1" max="20" value="2"></div><button id="begin" style="width:100%">この人数で始める！</button></div><p id="guest" class="muted hidden">オーナーがゲームを開始するのを待っています。</p><p id="waitmsg" class="muted"></p><button id="exit" class="ghost">部屋を退出</button></section>
-<section id="playing" class="section hidden"><div class="card" style="display:flex;justify-content:space-between;gap:10px;align-items:center;margin-bottom:14px"><div><div class="muted">PLAYER</div><b id="hudname"></b></div><div style="text-align:right"><div class="muted">MY CHIPS</div><span class="chip" id="hudchips">1,000</span> 🪙</div></div><div class="game-layout"><div class="card"><h2 id="gametitle"></h2><div class="table"><div id="gamearea"></div><div class="status" id="status" aria-live="polite">ゲーム開始！</div><div id="actions" class="row" style="width:100%;justify-content:center"></div></div><div class="field"><label>賭けチップ</label><input id="bet" type="number" min="1" value="50"></div></div><aside class="card rules"><h3>📖 ゲームルール</h3><div id="ruletext"></div><hr style="border-color:var(--line);margin:15px 0"><div class="muted">参加者</div><div id="gameplayers"></div></aside></div><button id="backgame" class="ghost section">ゲームを終了して戻る</button></section>
+<section id="playing" class="section hidden"><div class="card" style="display:flex;justify-content:space-between;gap:10px;align-items:center;margin-bottom:14px"><div><div class="muted">PLAYER</div><b id="hudname"></b></div><div style="text-align:right"><div class="muted">MY CHIPS</div><span class="chip" id="hudchips">1,000</span> 🪙</div></div><div class="game-layout"><div class="card"><h2 id="gametitle"></h2><div class="table"><div id="gamearea"></div><div class="status" id="status" aria-live="polite">ゲーム開始！</div><div id="actions" class="row" style="width:100%;justify-content:center"></div></div><div class="field"><label id="betlabel">賭けチップ</label><input id="bet" type="number" min="1" value="50"></div></div><aside class="card rules"><h3>📖 ゲームルール</h3><div id="ruletext"></div><hr style="border-color:var(--line);margin:15px 0"><div class="muted">参加者</div><div id="gameplayers"></div></aside></div><button id="backgame" class="ghost section">ゲームを終了して戻る</button></section>
 <div class="footer">※チップはゲーム内専用の仮想ポイントです。現金・換金・現実のお金の賭けはありません。</div>
 </main>
 <script>
 'use strict';
-const GAMES=[['丁半博打','🎲','2個のサイコロで丁・半を予想'],['チンチロ','🎲','3個のサイコロで役を競う'],['ポーカー','🃏','参加費50チップ＋ベット1チップから。5枚のカードで勝負'],['ブラックジャック','♠️','21を超えずディーラーと勝負'],['ハイ＆ロー','🔺','次のカードが高いか低いか予想']];
-const RULES=['サイコロ2個の合計が偶数なら丁、奇数なら半。的中すると賭けた分を獲得、外れると賭けた分を失います。','親は役が出るまで振ります。子は最大3回。ピンゾロ・四五六は賭け額×3を獲得、一二三は賭け額×2を失います。','5枚のカードの役で勝負。ワンペア×1、ツーペア×2、スリーカード×3、ストレート×4、フラッシュ×5、フルハウス×6、フォーカード×8、ストレートフラッシュ×10。役なしは賭け分を失います。','ディーラーは参加者から1人選ばれます。ディーラーは最初に2枚、ほかは1枚。全員がヒットかスタンドを選び、21を超えると負けです。','表示中のカードより次のカードが高いか低いかを予想。同じ数字は引き分けです。'];
+const GAMES=[['丁半博打','🎲','2個のサイコロで丁・半を予想'],['チンチロ','🎲','3個のサイコロで役を競う'],['ポーカー','🃏','参加費50チップ込みの合計額を入力して勝負'],['ブラックジャック','♠️','21を超えずディーラーと勝負'],['ハイ＆ロー','🔺','次のカードが高いか低いか予想']];
+const RULES=['サイコロ2個の合計が偶数なら丁、奇数なら半。的中すると賭けた分を獲得、外れると賭けた分を失います。','親は役が出るまで振ります。子は最大3回。ピンゾロ・四五六は賭け額×3を獲得、一二三は賭け額×2を失います。','参加費50チップは毎ラウンド必要です。入力するチップ数は参加費込みの合計額です（最低51チップ）。参加費を引いた残りがベットになります。全員のベット後、必要ならコールかフォールドを選びます。5枚のカードの役で勝負。ワンペア×1、ツーペア×2、スリーカード×3、ストレート×4、フラッシュ×5、フルハウス×6、フォーカード×8、ストレートフラッシュ×10。','ディーラーは参加者から1人選ばれます。ディーラーは最初に2枚、ほかは1枚。全員がヒットかスタンドを選び、21を超えると負けです。','表示中のカードより次のカードが高いか低いかを予想。同じ数字は引き分けです。'];
 let selected=-1,ws=null,room=null,host=false,players=[],balance=1000,currentCard=null,roundLock=false,started=false,lastState=null,waitingResult=false;
 const $=id=>document.getElementById(id);
 const show=id=>['setup','rooms','waiting','playing'].forEach(x=>$(x).classList.toggle('hidden',x!==id));
@@ -52,18 +52,20 @@ function esc(s){return String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;',
 $('begin').onclick=()=>{const n=Number($('count').value);if(!Number.isInteger(n)||n<1||n>20){$('waitmsg').textContent='人数は1〜20人で指定してください。';return}send('startGame',{count:n})};
 $('exit').onclick=()=>{send('leaveRoom');resetToRooms('部屋を退出しました。')};
 $('backgame').onclick=()=>{send('leaveRoom');resetToRooms('ゲームを終了しました。')};
-function startGame(g,ps){selected=g;players=ps;started=true;roundLock=false;waitingResult=false;$('gametitle').textContent=GAMES[g][1]+' '+GAMES[g][0];$('ruletext').textContent=RULES[g];$('hudname').textContent=window.playerName;$('hudchips').textContent=balance.toLocaleString();$('bet').value=Math.min(50,balance)||1;$('bet').disabled=false;renderPlayers();show('playing');$('status').textContent='ラウンド情報を受信中…';$('actions').innerHTML=''}
+function startGame(g,ps){selected=g;players=ps;started=true;roundLock=false;waitingResult=false;$('gametitle').textContent=GAMES[g][1]+' '+GAMES[g][0];$('ruletext').textContent=RULES[g];$('hudname').textContent=window.playerName;$('hudchips').textContent=balance.toLocaleString();$('betlabel').textContent=g===2?'参加費込みの合計チップ':'賭けチップ';$('bet').min=g===2?'51':'1';$('bet').value=g===2?Math.min(100,balance):Math.min(50,balance)||1;$('bet').disabled=false;renderPlayers();show('playing');$('status').textContent='ラウンド情報を受信中…';$('actions').innerHTML=''}
 function setArea(html){$('gamearea').innerHTML=html}
 function addButtons(items){$('actions').innerHTML='';items.forEach(([label,fn])=>{const b=document.createElement('button');b.textContent=label;b.onclick=fn;$('actions').append(b)})}
-function getBet(){const n=Number($('bet').value);if(!Number.isSafeInteger(n)||n<1||n>balance){$('status').textContent='賭けチップは1〜所持チップ以内で入力してね。';return null}return n}
+function getBet(){const n=Number($('bet').value),min=selected===2?51:1;if(!Number.isSafeInteger(n)||n<min||n>balance){$('status').textContent=selected===2?'参加費50チップ込みで、合計51〜所持チップ以内を入力してね。':'賭けチップは1〜所持チップ以内で入力してね。';return null}return n}
 function submitAction(data,needsBet=true){if(roundLock)return;const bet=needsBet?getBet():0;if(needsBet&&!bet)return;roundLock=true;$('actions').querySelectorAll('button').forEach(b=>b.disabled=true);$('status').textContent='操作を送信しました。他のプレイヤーの操作を待っています…';if(!send('action',{...data,...(needsBet?{bet}:{})})){roundLock=false;$('status').textContent='サーバーに接続できません。接続を確認してね。';$('actions').querySelectorAll('button').forEach(b=>b.disabled=false);}}
 function cardLabel(n){return ({1:'A',11:'J',12:'Q',13:'K'})[n]||String(n)}
 function blackjackValue(hand){let total=hand.reduce((a,n)=>a+(n===1?11:Math.min(n,10)),0);let aces=hand.filter(n=>n===1).length;while(total>21&&aces-->0)total-=10;return total;}
 function playingCard(n){const red=(n%2===0);return `<span class="playing-card ${red?'red':''}">${cardLabel(n)}</span>`}
 function renderGameState(s){
   if(!started)return;
-  roundLock=!!(s.done||[]).includes(s.you);
-  $('bet').disabled=roundLock||s.game===3&&s.you===s.dealerId;
+  const pokerActed=s.game===2&&!!s.poker?.acted?.[s.you];
+  roundLock=s.game===2?(pokerActed||!!s.pokerFolded):!!(s.done||[]).includes(s.you);
+  const me=(s.players||[]).find(p=>p.id===s.you);if(me){balance=me.chips;$('hudchips').textContent=balance.toLocaleString();}
+  $('bet').disabled=roundLock||s.game===3&&s.you===s.dealerId||s.game===2&&s.poker?.stage!=='opening';
   const waiting=(s.done||[]).length;
   const total=(s.players||[]).length;
   const waitText=`操作完了 ${waiting}/${total} 人`;
@@ -78,8 +80,9 @@ function renderGameState(s){
     setArea(`<div class="big">🎲 🎲 🎲</div><b>${parent?'あなたは親です':'あなたは子です'}</b><p>${all||'まだサイコロを振っていません'}</p><p>役：${s.role?.label||'まだなし'}　／　${s.rolls||0}回</p>`);
     if(!roundLock)addButtons([['振る！',()=>submitAction({action:'roll'})]]);
   }else if(s.game===2){
-    setArea('<div class="big">🂠 🂠 🂠 🂠 🂠</div><b>ポーカー：5枚のカード</b>');
-    if(!roundLock)addButtons([['カードを配る',()=>submitAction({action:'deal'})]]);
+    setArea(`<div class="big">🂠 🂠 🂠 🂠 🂠</div><b>ポーカー：5枚のカード</b><p>参加費込みの合計：${Number($('bet').value||0).toLocaleString()}枚</p><p>現在のベット：${Number(s.pokerBet||0).toLocaleString()}枚（参加費別）</p><p>ポット：${Number(s.poker?.pot||0).toLocaleString()}枚</p>`);
+    if(!roundLock&&s.poker?.stage==='opening')addButtons([['この合計額で参加',()=>submitAction({action:'deal'})]]);
+    else if(!roundLock&&s.poker?.stage==='response')addButtons([['コールする',()=>submitAction({action:'call'},false)],['フォールド',()=>submitAction({action:'fold'},false)]]);
   }else if(s.game===3){
     const hand=s.hand||[],value=blackjackValue(hand);
     const isDealer=s.you===s.dealerId;
