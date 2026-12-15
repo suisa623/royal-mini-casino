@@ -250,7 +250,7 @@ function pokerAction(room, player, message) {
     poker.folded[id] = true; poker.acted[id] = true;
   } else if (poker.stage === 'opening') {
     const bet = Number(message.bet);
-    if (!Number.isSafeInteger(bet) || bet < 51 || bet > player.chips) return fail(player.ws, '最初のベットは51チップ以上、所持チップ以内にしてください。');
+    if (!Number.isSafeInteger(bet) || bet < 1 || bet > player.chips) return fail(player.ws, '最初のベットは1チップ以上、所持チップ以内にしてください。');
     player.chips -= bet; poker.bets[id] = bet; poker.pot += bet; poker.acted[id] = true;
     if (room.players.every(p => poker.bets[p.id] > 0 || poker.folded[p.id])) {
       poker.currentBet = Math.max(0, ...room.players.map(p => poker.bets[p.id] || 0));
@@ -263,7 +263,7 @@ function pokerAction(room, player, message) {
     player.chips -= diff; poker.bets[id] += diff; poker.pot += diff; poker.acted[id] = true;
   } else if (message.action === 'raise') {
     const amount = Number(message.amount);
-    if (!Number.isSafeInteger(amount) || amount < 51 || amount > player.chips) return fail(player.ws, 'レイズ額は51チップ以上、所持チップ以内にしてください。');
+    if (!Number.isSafeInteger(amount) || amount < 1 || amount > player.chips) return fail(player.ws, 'レイズ額は1チップ以上、所持チップ以内にしてください。');
     const total = poker.currentBet + amount;
     const diff = total - poker.bets[id];
     if (diff > player.chips) return fail(player.ws, 'レイズに必要なチップが足りません。');
@@ -383,7 +383,7 @@ wss.on('connection', ws => {
       const count = Number(message.count);
       if (!Number.isInteger(count) || count < 1 || count > MAX_PLAYERS || room.players.length !== count)
         return fail(ws, `開始人数と参加人数が一致しません（現在${room.players.length}人）。`);
-      if (room.game === 2 && room.players.some(p => p.chips < 101)) return fail(ws, 'ポーカーは参加費50チップと最初のベット51チップが必要です。全員が101チップ以上持っているか確認してください。');
+      if (room.game === 2 && room.players.some(p => p.chips < 51)) return fail(ws, 'ポーカーは参加費50チップと最初のベット1チップが必要です。全員が51チップ以上持っているか確認してください。');
       room.started = true;
       room.players.forEach(p => send(p.ws, { type: 'started', game: room.game, players: roster(room), balance: p.chips }));
       newRound(room);
