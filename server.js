@@ -249,8 +249,9 @@ function pokerAction(room, player, message) {
     if (room.players.filter(p => !poker.folded[p.id]).length <= 1) return fail(player.ws, '最後の1人はフォールドできません。');
     poker.folded[id] = true; poker.acted[id] = true;
   } else if (poker.stage === 'opening') {
-    const bet = Number(message.bet);
-    if (!Number.isSafeInteger(bet) || bet < 1 || bet > player.chips) return fail(player.ws, '最初のベットは1チップ以上、所持チップ以内にしてください。');
+    const total = Number(message.bet);
+    const bet = total - 50;
+    if (!Number.isSafeInteger(total) || total < 51 || bet > player.chips) return fail(player.ws, '参加費50チップを含め、合計51チップ以上・所持チップ以内で入力してください。');
     player.chips -= bet; poker.bets[id] = bet; poker.pot += bet; poker.acted[id] = true;
     if (room.players.every(p => poker.bets[p.id] > 0 || poker.folded[p.id])) {
       poker.currentBet = Math.max(0, ...room.players.map(p => poker.bets[p.id] || 0));
